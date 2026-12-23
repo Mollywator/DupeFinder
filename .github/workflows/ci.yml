@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR replaces its run; release and main runs always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: windows-latest
