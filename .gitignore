@@ -50,6 +50,7 @@ credentials.json
 service-account*.json
 
 # AI tooling — session state (never track)
+.claude/project-map.md
 .claude/worktrees/
 .claude/todos/
 .claude/plans/
