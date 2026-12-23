@@ -1,6 +1,6 @@
 # DupeFinder
 
-**Version: 1.4.0**
+**Version: 1.5.0**
 
 Finds duplicate photos and videos in a folder tree and moves them aside — fully
 offline, the program never deletes anything.
