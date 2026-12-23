@@ -1,6 +1,9 @@
 import os
 import shutil
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 from PIL import Image
 
@@ -237,9 +240,99 @@ def test_locked_exe_is_copied_and_cleaned_up_later(tmp_path, monkeypatch):
     assert scheduled == [exe]
 
 
-def test_all_modules_compile_and_import():
-    import importlib
+# ─── Cache across scan folders ────────────────────────────────────────────
 
-    for name in ("gui", "review", "placement", "mover", "scanner", "storage"):
-        importlib.import_module(f"dupefinder.{name}")
+def forbid_hashing(monkeypatch):
+    def fail(_):
+        raise AssertionError("hashed again despite cache")
 
+    for name in ("partial_hash", "full_hash", "perceptual_info"):
+        monkeypatch.setattr(scanner, name, fail)
+
+
+def test_cache_survives_switching_between_parent_and_subfolder(tmp_path, stop, events, monkeypatch):
+    root, out = tmp_path / "Bilder", tmp_path / "out"
+    make_pair(root / "2020")
+    make_photo(root / "2021" / "b.png", 2)
+    run_scan(root, out, stop, events, threshold=100)
+
+    with monkeypatch.context() as m:
+        forbid_hashing(m)
+        assert run_scan(root / "2020", out, stop, events, 100, storage.load_progress())["duplicates"] == 1
+        assert not [e for e in events if e[0] == "log" and "WARNUNG" in e[1]]
+        # ... and back up: the subfolder scan must not have dropped the rest.
+        assert run_scan(root, out, stop, events, 100, storage.load_progress())["duplicates"] == 1
+        assert not [e for e in events if e[0] == "log" and "WARNUNG" in e[1]]
+
+
+def test_cache_forgets_deleted_files_everywhere(tmp_path, stop, events):
+    root, out = tmp_path / "Bilder", tmp_path / "out"
+    gone_outside = make_photo(root / "2021" / "a.png", 1)
+    gone_folder = make_photo(root / "2022" / "b.png", 2)
+    gone_inside = make_photo(root / "2020" / "c.png", 3)
+    stays = make_photo(root / "2021" / "d.png", 4)
+    run_scan(root, out, stop, events, threshold=100)
+    for photo in (gone_outside, gone_folder, gone_inside):
+        photo.unlink()
+    gone_folder.parent.rmdir()
+
+    run_scan(root / "2020", out, stop, events, 100, storage.load_progress())
+    assert set(storage.load_progress()["file_hashes"]) == {str(stays)}
+
+
+def test_cache_keeps_files_on_an_unplugged_drive(tmp_path, stop, events, monkeypatch):
+    root = tmp_path / "Bilder"
+    make_photo(root / "a.png", 1)
+    entry = {"size": 1, "mtime": 1, scanner.PHASH_KEY: "ab"}
+    away = str(tmp_path / "weg" / "x.jpg")
+    monkeypatch.setattr(storage, "volume_reachable", lambda path: False)
+    run_scan(root, tmp_path / "out", stop, events, resume={"file_hashes": {away: entry}})
+    assert storage.load_progress()["file_hashes"][away] == entry
+
+
+# ─── Use as a library ─────────────────────────────────────────────────────
+
+def test_scan_without_persist_writes_nothing(tmp_path, stop, events, isolated_home, monkeypatch):
+    root = tmp_path / "Bilder"
+    make_pair(root)
+    done = run_scan_no_persist(root, tmp_path / "out", stop, events)
+    assert done["duplicates"] == 1
+    assert not isolated_home.exists()
+
+    forbid_hashing(monkeypatch)
+    again = run_scan_no_persist(root, tmp_path / "out", stop, events, {"file_hashes": done["file_hashes"]})
+    assert again["duplicates"] == 1
+    assert not [e for e in events if e[0] == "log" and "WARNUNG" in e[1]]
+
+    stop.set()
+    scanner.scan(str(root), str(tmp_path / "out"), stop, events, again, persist=False)
+    assert events.last("stopped")["file_hashes"] == done["file_hashes"]
+    assert not isolated_home.exists()
+
+
+def run_scan_no_persist(root, out, stop, events, resume=None):
+    scanner.scan(str(root), str(out), stop, events, resume, 100, persist=False)
+    return events.last("done")
+
+
+def test_import_has_no_side_effects():
+    code = (
+        "import sys; from PIL import Image; limit = Image.MAX_IMAGE_PIXELS\n"
+        "import dupefinder.scanner as s, dupefinder.mover\n"
+        "assert limit and Image.MAX_IMAGE_PIXELS == limit\n"
+        "assert not {'tkinter', 'customtkinter'} & set(sys.modules)\n"
+        "s.allow_large_images(); assert Image.MAX_IMAGE_PIXELS is None\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(scanner.__file__).parents[1])}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+def test_report_never_claims_quality(tmp_path, stop, events):
+    root = tmp_path / "Bilder"
+    big = make_photo(root / "gross.png", 7, size=(1600, 1200))
+    with Image.open(big) as img:
+        img.resize((400, 300)).save(root / "klein.jpg", quality=60)
+    assert run_scan(root, tmp_path / "out", stop, events, threshold=90)["similar"] == 1
+    report = storage.report_file().read_text(encoding="utf-8")
+    assert f"Vorschlag:   {big}" in report
+    assert "Qualität" not in report

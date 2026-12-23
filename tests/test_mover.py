@@ -1,8 +1,11 @@
 import os
+import re
+import shutil
+from pathlib import Path
 
 from conftest import make_pair, make_photo
-from dupefinder import mover, scanner
-from dupefinder.review import build_approved_groups
+from dupefinder import mover, scanner, storage
+from dupefinder.mover import build_approved_groups
 
 
 def scan_groups(root, out, stop, events):
@@ -195,9 +198,65 @@ def test_review_keeps_the_group_type(tmp_path):
 
 
 def test_keep_reason_never_claims_quality():
+    pytest.importorskip("customtkinter", exc_type=ImportError)
     from dupefinder.review import _keep_reason
 
     keeper = {"path": "a", "pixels": 400, "mtime": 10}
     assert _keep_reason(keeper, [{"path": "b", "pixels": 100, "mtime": 5}]) == "Vorschlag: höchste Auflösung"
     assert _keep_reason(keeper, [{"path": "b", "pixels": 400, "mtime": 20}]) == "Vorschlag: ältestes Bild"
     assert "Qualität" not in _keep_reason(keeper, [{"path": "b"}])
+
+
+# ─── Pending files and undo ───────────────────────────────────────────────
+
+def moved_pair(tmp_path, stop, events):
+    root, out = tmp_path / "Bilder", tmp_path / "out"
+    _, copy = make_pair(root)
+    move(root, out, scan_groups(root, out, stop, events), stop, events)
+    return out, copy
+
+
+def test_pending_files_follow_the_output_folder(tmp_path, stop, events):
+    out, _ = moved_pair(tmp_path, stop, events)
+    journal = mover.open_journals()[0]
+    assert [m["dest"] for m in mover.pending_files(journal)] == [str(out / "Kopien" / "foto.jpg")]
+
+    shutil.rmtree(out)  # the user is happy and deletes the folder by hand
+    assert mover.pending_files(journal) == []
+    assert mover.open_journals() == []
+
+
+def test_undo_with_unplugged_drive_stays_possible(tmp_path, stop, events, monkeypatch):
+    out, copy = moved_pair(tmp_path, stop, events)
+    hidden = out.rename(tmp_path / "abgezogen")
+    with monkeypatch.context() as m:
+        m.setattr(storage, "volume_reachable", lambda path: False)
+        mover.undo(mover.open_journals()[0], events)
+    assert events.last("undo_done")["restored"] == 0
+
+    hidden.rename(out)
+    mover.undo(mover.open_journals()[0], events)
+    assert copy.exists()
+
+
+def test_the_program_contains_no_delete():
+    """Hard rule: photos are only ever moved. Lists every call that could remove a file."""
+    calls = re.compile(r"\b(?:unlink|rmtree|remove|send2trash|Remove-Item)\b")
+    found = {
+        (path.name, line.strip())
+        for path in Path(mover.__file__).parent.glob("*.py")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if calls.search(line)
+    }
+    assert found == {
+        ("storage.py", "os.unlink(tmp)"),  # its own temp file
+        # its own exe after moving itself into a subfolder
+        ("placement.py", """f"try {{ Remove-Item -LiteralPath '{quoted}' -Force -ErrorAction Stop; break }} \""""),
+    }
+
+
+def test_the_program_contains_no_network_access():
+    """Hard rule: fully offline."""
+    network = re.compile(r"^\s*(?:import|from)\s+(?:socket|ssl|http|urllib|requests|ftplib|smtplib|webbrowser)\b", re.M)
+    for path in Path(mover.__file__).parent.glob("*.py"):
+        assert not network.search(path.read_text(encoding="utf-8")), path.name

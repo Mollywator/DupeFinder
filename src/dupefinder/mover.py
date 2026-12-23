@@ -1,11 +1,10 @@
 """
-Moving duplicates out of the way, undoing that, and finally deleting them.
+Moving duplicates out of the way, and undoing that.
 
 Every move run writes a journal (JSON Lines, one line per moved file, flushed
 immediately) so that a crash, a power cut or a change of mind can always be
-reversed. Nothing is deleted until the user explicitly asks for it, and even
-then only the files this journal moved — never whatever else happens to sit in
-the output folder.
+reversed. This program never deletes a file: getting rid of the duplicates means
+that the user removes the output folder by hand.
 """
 
 import json
@@ -86,15 +85,46 @@ class Journal:
         return self.read()[1]
 
 
+def pending_files(journal):
+    """
+    The moves of ``journal`` whose file still sits in the output folder. Files
+    on a drive that is not connected right now count as pending.
+    """
+    _header, moves, state = journal.read()
+    if state != STATE_MOVED:
+        return []
+    gone = storage.missing_files(m["dest"] for m in moves)
+    return [m for m in moves if m["dest"] not in gone]
+
+
 def open_journals():
-    """Journals whose files are still in the output folder, newest first."""
+    """Journals with files left in the output folder, newest first."""
     result = []
     for path in sorted(storage.journal_dir().glob("verschoben-*.jsonl"), reverse=True):
         journal = Journal(path)
-        header, moves, state = journal.read()
-        if state == STATE_MOVED and moves:
+        if pending_files(journal):
             result.append(journal)
     return result
+
+
+# ─── Review result ────────────────────────────────────────────────────────
+
+def build_approved_groups(groups, decisions):
+    """
+    Turn review decisions into move groups. Whatever is not ticked is kept; the
+    first kept file becomes the group's original, which the mover checks still
+    exists before it moves anything.
+    """
+    approved = []
+    for group, chosen in zip(groups, decisions):
+        files = [group["original"]] + group["duplicates"]
+        keep = [f for f in files if f["path"] not in chosen]
+        move = [f for f in files if f["path"] in chosen]
+        if not move or not keep:
+            continue
+        approved.append({"type": group.get("type", "similar"), "hash": group.get("hash"),
+                         "original": keep[0], "also_keep": keep[1:], "duplicates": move})
+    return approved
 
 
 # ─── Move ─────────────────────────────────────────────────────────────────
@@ -207,7 +237,7 @@ def move_duplicates(scan_path, output_path, groups, stop_event, emit):
 # ─── Undo ─────────────────────────────────────────────────────────────────
 
 def _prune_empty_dirs(paths, stop_at):
-    """Remove folders left empty by undo/delete, never ``stop_at`` itself."""
+    """Remove folders left empty by undo, never ``stop_at`` itself."""
     stop = os.path.normcase(os.path.abspath(stop_at))
     for path in sorted({Path(p).parent for p in paths}, key=lambda p: len(str(p)), reverse=True):
         current = path
@@ -223,6 +253,12 @@ def undo(journal, emit):
     header, moves, state = journal.read()
     if state != STATE_MOVED:
         emit(("log", "Dieser Vorgang wurde bereits rückgängig gemacht oder gelöscht."))
+        emit(("undo_done", {"restored": 0, "conflicts": 0}))
+        return
+    if any(not storage.volume_reachable(root) for root in {Path(m["dest"]).anchor for m in moves}):
+        # Every file would look "removed by hand" and the journal would be closed for good.
+        emit(("log", "Der Aussortiert-Ordner ist gerade nicht erreichbar. Bitte das Laufwerk verbinden "
+                     "und „Rückgängig“ noch einmal anklicken."))
         emit(("undo_done", {"restored": 0, "conflicts": 0}))
         return
     restored = conflicts = 0

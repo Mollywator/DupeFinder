@@ -4,12 +4,14 @@ Duplicate detection.
 Phases 1-3 find byte-identical files (size -> 64 KB partial hash -> full hash).
 Phase 4 finds visually similar images via perceptual hashing.
 
-Fully local — no network calls. Progress is reported through ``emit``, which
+Fully local — no network calls, and importing this module changes no global
+Pillow setting, so other programs can use it as a library. Progress is reported through ``emit``, which
 receives tuples such as ("status", text) or ("progress", current, total, phase);
 the GUI feeds them from a queue.
 """
 
 import hashlib
+import io
 import os
 import time
 from collections import defaultdict
@@ -21,8 +23,10 @@ from . import storage
 
 try:
     import numpy as np
-    from PIL import Image, ImageFilter, ImageOps
+    from PIL import Image, ImageCms, ImageFilter, ImageOps
     import imagehash
+
+    from .similarity import cluster_similar
 
     PERCEPTUAL_AVAILABLE = True
 except ImportError:  # pragma: no cover - the packaged build always has them
@@ -46,11 +50,18 @@ try:
 except ImportError:
     pass
 
-if PERCEPTUAL_AVAILABLE:
-    # Scanned photo libraries contain panoramas and scans far beyond Pillow's
-    # decompression-bomb limit; these are the user's own files, not hostile input.
-    Image.MAX_IMAGE_PIXELS = None
-    _POPCOUNT = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).sum(axis=1)
+
+def allow_large_images():
+    """
+    Lift Pillow's decompression-bomb limit for this process.
+
+    Photo libraries contain panoramas and scans far beyond it. The desktop app
+    calls this because it only reads the user's own files; a program that uses
+    this module as a library decides for itself.
+    """
+    if PERCEPTUAL_AVAILABLE:
+        Image.MAX_IMAGE_PIXELS = None
+
 
 PARTIAL_HASH_SIZE = 65536  # 64 KB
 # 256-bit perceptual hash. Calibrated on ~1,300 real phone photos: the 64-bit
@@ -67,7 +78,17 @@ MIN_DETAIL_STD = 3.0
 VERIFY_CAP = 512
 VERIFY_BLUR = 1.0
 VERIFY_LEVEL = 48
+# Copies this large carry little compression noise, so fainter edits show.
+VERIFY_FINE_SIDE = 1000
+VERIFY_FINE_LEVEL = 32
 VERIFY_MAX_PERCENT = 0.005
+# Average colour per tile: compression noise cancels out within a tile, an edit
+# of brightness, contrast or colour does not.
+VERIFY_TILE = 32
+VERIFY_TILE_SHIFT = 4.5
+# Formats whose further frames are content. (Phones store extra frames such as
+# depth maps in JPEG/HEIC; those do not make a photo an animation.)
+ANIMATED_FORMATS = {"GIF", "PNG", "WEBP", "TIFF"}
 # Re-encoding alone moves a 256-bit hash by up to ~3 %, so "100 %" in the UI
 # means "the same photo in any quality", not "bit-identical hash".
 IDENTICAL_SIMILARITY = 97
@@ -155,16 +176,37 @@ def perceptual_info(filepath):
         return None
 
 
-def _pixel_count(filepath):
+def _image_size(filepath):
     with Image.open(filepath) as img:
-        return img.size[0] * img.size[1]
+        return img.size
+
+
+def _to_srgb(img, icc_profile):
+    """Phones save in wider colour spaces; the same colour then has other numbers."""
+    if not icc_profile or img.mode not in ("RGB", "RGBA"):
+        return img
+    try:
+        source = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+        return ImageCms.profileToProfile(img, source, ImageCms.createProfile("sRGB"), outputMode=img.mode)
+    except (ImageCms.PyCMSError, OSError, ValueError):
+        return img  # damaged profile: compare the plain values
 
 
 def _compare_pixels(filepath, size=None):
-    """Load an image for pixel comparison: oriented, scaled, slightly blurred."""
+    """
+    Load an image for pixel comparison: oriented, sRGB, scaled, slightly blurred.
+    Four channels — transparency is part of the picture.
+    """
     with Image.open(filepath) as img:
+        if img.format in ANIMATED_FORMATS and getattr(img, "n_frames", 1) > 1:
+            raise ValueError("only the first frame would be compared")
+        icc_profile = img.info.get("icc_profile")
         img.draft("RGB", (VERIFY_CAP, VERIFY_CAP))
-        img = ImageOps.exif_transpose(img).convert("RGB")
+        img = _to_srgb(ImageOps.exif_transpose(img), icc_profile).convert("RGBA")
+        # Colours hidden under full transparency are not visible, so they do not count.
+        visible = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
+        visible.putalpha(img.getchannel("A"))
+        img = visible
         if size is None:
             scale = min(1.0, VERIFY_CAP / max(img.size))
             size = (max(1, int(img.width * scale)), max(1, int(img.height * scale)))
@@ -183,19 +225,39 @@ def looks_identical(path_a, path_b):
     out, and counts how much of the image is strongly different. Measured on
     public sample images: re-encoded, resized and re-compressed copies score
     0.000 %, a painted stroke 0.27 %, a changed line of text 0.011-0.025 %.
+
+    A second check catches edits that are weak everywhere (brighter, recoloured,
+    black and white): the colour shift that 90 % of all tiles stay below.
+    Measured on 34 photos: at most 3.4 for copies, 9 and more for brightness
+    +12 %, contrast +15 % or changed colours.
+
+    Animations never count as identical; their exact copies are found by hash.
     """
     try:
         # Compare at the resolution of the smaller image — the detail the
         # lower-quality copy actually carries.
-        small, large = sorted((path_a, path_b), key=_pixel_count)
+        (_, longest, small), (_, _, large) = sorted(
+            (w * h, max(w, h), str(p)) for p in (path_a, path_b) for w, h in [_image_size(p)])
         a, size = _compare_pixels(small)
         b, _ = _compare_pixels(large, size)
     except Exception:
         return False
     if a.shape != b.shape:
         return False
-    strong = float((np.abs(a - b).max(axis=2) > VERIFY_LEVEL).mean() * 100)
-    return strong <= VERIFY_MAX_PERCENT
+    difference = a - b
+    level = VERIFY_FINE_LEVEL if longest >= VERIFY_FINE_SIDE else VERIFY_LEVEL
+    strong = float((np.abs(difference).max(axis=2) > level).mean() * 100)
+    return strong <= VERIFY_MAX_PERCENT and _tile_shift(difference) <= VERIFY_TILE_SHIFT
+
+
+def _tile_shift(difference):
+    rows = np.arange(0, difference.shape[0], VERIFY_TILE)
+    cols = np.arange(0, difference.shape[1], VERIFY_TILE)
+    sums = np.add.reduceat(np.add.reduceat(difference.astype(np.float64), rows, axis=0), cols, axis=1)
+    heights = np.diff(np.append(rows, difference.shape[0]))
+    widths = np.diff(np.append(cols, difference.shape[1]))
+    means = sums / (heights[:, None] * widths[None, :])[:, :, None]
+    return float(np.percentile(np.abs(means).max(axis=2), 90))
 
 
 def format_size(size_bytes):
@@ -206,51 +268,7 @@ def format_size(size_bytes):
     return f"{size_bytes:.1f} PB"
 
 
-# ─── Similarity clustering ────────────────────────────────────────────────
-
-def _hex_to_words(hex_hashes):
-    """Split each hex hash into 64-bit words: shape (n, words)."""
-    return np.array(
-        [[int(h[k:k + 16], 16) for k in range(0, len(h), 16)] for h in hex_hashes], dtype=np.uint64
-    ).reshape(len(hex_hashes), -1)
-
-
-def _distances(values, i):
-    x = np.bitwise_xor(values, values[i])
-    if hasattr(np, "bitwise_count"):
-        return np.bitwise_count(x).sum(axis=1)
-    return _POPCOUNT[x.view(np.uint8)].reshape(len(x), -1).sum(axis=1)
-
-
-def cluster_similar(hex_hashes, priority, max_distance):
-    """
-    Group hashes around a center so that EVERY member is within
-    ``max_distance`` of its center.
-
-    The earlier union-find grouping chained matches: A~B and B~C put A and C
-    together even when they look nothing alike, which on burst photos moved
-    genuinely different pictures. Here the best image (lowest ``priority``)
-    claims its neighbours first, and nothing joins a group by resembling a
-    member instead of the kept image.
-
-    Returns a list of (center_index, [member_index, ...]).
-    """
-    n = len(hex_hashes)
-    if n < 2:
-        return []
-    values = _hex_to_words(hex_hashes)
-    assigned = np.zeros(n, dtype=bool)
-    groups = []
-    for i in sorted(range(n), key=lambda k: priority[k]):
-        if assigned[i]:
-            continue
-        assigned[i] = True
-        hits = np.nonzero((~assigned) & (_distances(values, i) <= max_distance))[0]
-        if len(hits):
-            assigned[hits] = True
-            groups.append((i, sorted(hits.tolist(), key=lambda k: priority[k])))
-    return groups
-
+# ─── Similarity levels ────────────────────────────────────────────────────
 
 def max_distance_for(threshold_percent):
     effective = min(threshold_percent, IDENTICAL_SIMILARITY)
@@ -262,9 +280,10 @@ def max_distance_for(threshold_percent):
 # hours and days apart). Shown to the user under the slider.
 LEVEL_DESCRIPTIONS = [
     (97, "Nur dasselbe Bild in anderer Größe oder Qualität (verkleinert, per WhatsApp verschickt, "
-         "stärker komprimiert). Aussortiert wird die schlechtere Fassung. Jeder Treffer wird zusätzlich "
-         "Pixel für Pixel geprüft: hineingemalte Striche, geänderter Text oder eine andere Kopfhaltung "
-         "fallen dabei auf und werden nicht vorgeschlagen."),
+         "stärker komprimiert). Vorgeschlagen zum Behalten wird die höchste Auflösung, bei Gleichstand die "
+         "älteste Datei. Jeder Treffer wird zusätzlich "
+         "Pixel für Pixel geprüft: hineingemalte Striche, geänderter Text, andere Helligkeit oder Farben und "
+         "eine andere Kopfhaltung fallen dabei auf und werden nicht vorgeschlagen."),
     (93, "Zusätzlich leicht bearbeitete Fassungen (heller oder dunkler) und einzelne fast identische "
          "Serienfotos aus derselben Sekunde."),
     (88, "Zusätzlich Serienfotos mit kleinen Unterschieden wie geschlossene Augen oder leicht gedrehter Kopf "
@@ -304,26 +323,26 @@ class _Cache:
 
 
 class _Scan:
-    def __init__(self, scan_path, output_path, stop_event, emit, resume_data):
+    def __init__(self, scan_path, output_path, stop_event, emit, resume_data, persist):
         self.scan_path = scan_path
         self.output_path = output_path
         self.stop_event = stop_event
         self.emit = emit
-        entries = {}
-        if resume_data and resume_data.get("file_hashes"):
-            if norm(resume_data.get("scan_path", "")) == norm(scan_path):
-                entries = resume_data["file_hashes"]
-            else:
-                emit(("log", "Anderer Such-Ordner als beim letzten Mal — alter Zwischenstand verworfen."))
-        self.cache = _Cache(entries)
+        self.persist = persist
+        # Entries are keyed by full path and checked against size and date, so
+        # they stay valid when a parent or subfolder is scanned next.
+        self.cache = _Cache((resume_data or {}).get("file_hashes") or {})
         self.last_save = time.monotonic()
 
     def stopped(self):
         if not self.stop_event.is_set():
             return False
-        self.save_partial()
-        self.emit(("log", "Zwischenstand gespeichert."))
-        self.emit(("stopped", None))
+        if self.persist:
+            self.save_partial()
+            self.emit(("log", "Zwischenstand gespeichert."))
+            self.emit(("stopped", None))
+        else:
+            self.emit(("stopped", {"file_hashes": self.cache.entries}))
         return True
 
     def save_partial(self):
@@ -337,8 +356,20 @@ class _Scan:
         self.last_save = time.monotonic()
 
     def autosave(self):
-        if time.monotonic() - self.last_save > AUTOSAVE_SECONDS:
+        if self.persist and time.monotonic() - self.last_save > AUTOSAVE_SECONDS:
             self.save_partial()
+
+    def current_entries(self, stats):
+        """
+        The cache without files that no longer exist, so it does not collect
+        every path ever seen. This scan just listed its own folder; elsewhere
+        only files that are certainly gone are dropped, not those on a drive
+        that happens to be unplugged.
+        """
+        root = os.path.join(norm(self.scan_path), "")
+        kept = {k: v for k, v in self.cache.entries.items() if k in stats or not norm(k).startswith(root)}
+        gone = storage.missing_files(k for k in kept if k not in stats)
+        return {k: v for k, v in kept.items() if k not in gone}
 
     def fill_cache(self, files, stats, key, compute, label):
         """
@@ -430,9 +461,15 @@ def _file_record(path, stats, **extra):
     return record
 
 
-def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None):
-    """Run a full scan. Emits ("done", summary) on success."""
-    s = _Scan(scan_path, output_path, stop_event, emit, resume_data)
+def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None, *, persist=True):
+    """
+    Run a full scan. Emits ("done", summary) on success.
+
+    With ``persist=False`` nothing is written to disk. To resume or speed up a
+    later scan, pass ``{"file_hashes": summary["file_hashes"]}`` as ``resume_data``;
+    a cancelled scan hands the same dict out with ("stopped", ...).
+    """
+    s = _Scan(scan_path, output_path, stop_event, emit, resume_data, persist)
 
     # ── Phase 1: collect files with size and date ────────────────────────
     emit(("status", "Phase 1: Dateien werden gesammelt..."))
@@ -579,24 +616,22 @@ def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_
         if rejected:
             emit(("log", f"{_dots(rejected)} Treffer verworfen: bei der Pixelprüfung doch nicht gleich."))
 
-    write_report(scan_path, output_path, exact_groups, similar_groups, total_dupes, total_similar, saved_bytes)
-
-    progress = {
-        "scan_path": scan_path,
-        "output_path": output_path,
-        # Drop entries for files that no longer exist, so the cache tracks the
-        # folder instead of accumulating every path ever seen.
-        "file_hashes": {k: v for k, v in s.cache.entries.items() if k in stats},
-        "duplicate_groups": exact_groups,
-        "similar_groups": similar_groups,
-        "total_dupes": total_dupes,
-        "total_similar": total_similar,
-        "saved_bytes": saved_bytes,
-        "similarity_threshold": similarity_threshold,
-        "scan_complete": True,
-        "last_updated": datetime.now().isoformat(timespec="seconds"),
-    }
-    storage.save_progress(progress)
+    file_hashes = s.current_entries(stats)
+    if persist:
+        write_report(scan_path, output_path, exact_groups, similar_groups, total_dupes, total_similar, saved_bytes)
+        storage.save_progress({
+            "scan_path": scan_path,
+            "output_path": output_path,
+            "file_hashes": file_hashes,
+            "duplicate_groups": exact_groups,
+            "similar_groups": similar_groups,
+            "total_dupes": total_dupes,
+            "total_similar": total_similar,
+            "saved_bytes": saved_bytes,
+            "similarity_threshold": similarity_threshold,
+            "scan_complete": True,
+            "last_updated": datetime.now().isoformat(timespec="seconds"),
+        })
 
     emit(("done", {
         "duplicates": total_dupes,
@@ -604,6 +639,7 @@ def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_
         "saved_bytes": saved_bytes,
         "groups": exact_groups,
         "similar_groups": similar_groups,
+        "file_hashes": file_hashes,
     }))
 
 
@@ -623,8 +659,8 @@ def write_report(scan_path, output_path, exact_groups, similar_groups, total_dup
     if similar_groups:
         lines += ["", "ÄHNLICHE BILDER", "-" * 40, ""]
         for g in similar_groups:
-            lines.append(f"  Beste Qualität: {g['original']['path']}")
-            lines.extend(f"  Ähnlich:        {d['path']}" for d in g["duplicates"])
+            lines.append(f"  Vorschlag:   {g['original']['path']}")
+            lines.extend(f"  Ähnlich:     {d['path']}" for d in g["duplicates"])
             lines.append("")
     lines += [
         "=" * 60,

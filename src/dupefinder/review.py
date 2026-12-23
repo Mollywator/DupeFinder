@@ -1,10 +1,9 @@
 """
-Review window for visually similar images.
+Review window for every group of duplicates, exact copies included.
 
-Exact duplicates are byte-identical and safe to move without looking. Similar
-images are not: a burst of photos or two shots of the same scene can hash
-alike. So every similar group is shown with thumbnails, and only what stays
-ticked here gets moved.
+Each group is shown with thumbnails, and only what stays ticked here gets
+moved: a burst of photos or two shots of the same scene can hash alike, and
+even of identical copies the user may want to keep a particular one.
 """
 
 import os
@@ -15,6 +14,7 @@ from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image, ImageOps
 
+from .mover import build_approved_groups
 from .scanner import format_size
 
 THUMB = 220
@@ -36,7 +36,7 @@ def _thumbnail(path):
 class ReviewWindow(ctk.CTkToplevel):
     def __init__(self, master, groups, on_finish, icon=None):
         super().__init__(master)
-        self.title("Ähnliche Bilder prüfen")
+        self.title("Duplikate prüfen")
         self.geometry("1040x760")
         self.minsize(800, 560)
         if icon:
@@ -210,7 +210,7 @@ class ReviewWindow(ctk.CTkToplevel):
             answer = messagebox.askyesnocancel(
                 "Nicht alle Gruppen angesehen",
                 f"{len(unseen)} von {len(self.groups)} Gruppen hast du noch nicht angesehen.\n\n"
-                "Ja = für diese den Vorschlag übernehmen (alles außer dem besten Bild aussortieren)\n"
+                "Ja = für diese den Vorschlag übernehmen (alles außer dem vorgeschlagenen Bild aussortieren)\n"
                 "Nein = diese Gruppen nicht anfassen\n"
                 "Abbrechen = weiter prüfen",
                 # A hasty Enter must not move pictures nobody looked at.
@@ -231,24 +231,6 @@ class ReviewWindow(ctk.CTkToplevel):
         except Exception:
             pass
         self.destroy()
-
-
-def build_approved_groups(groups, decisions):
-    """
-    Turn review decisions into move groups. Whatever is not ticked is kept; the
-    first kept file becomes the group's original, which the mover checks still
-    exists before it moves anything.
-    """
-    approved = []
-    for group, chosen in zip(groups, decisions):
-        files = [group["original"]] + group["duplicates"]
-        keep = [f for f in files if f["path"] not in chosen]
-        move = [f for f in files if f["path"] in chosen]
-        if not move or not keep:
-            continue
-        approved.append({"type": group.get("type", "similar"), "hash": group.get("hash"),
-                         "original": keep[0], "also_keep": keep[1:], "duplicates": move})
-    return approved
 
 
 def _keep_reason(keeper, others):
