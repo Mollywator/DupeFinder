@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import time
 
 import pytest
 
@@ -25,15 +26,21 @@ def start(monkeypatch):
     monkeypatch.setattr(tkinter.Tk, "report_callback_exception", lambda _self, _type, e, _tb: errors.append(e))
 
     def run():
-        try:
-            app = gui.DupeFinderApp()
-        except tkinter.TclError as e:
-            if os.environ.get("CI") is None and "display" in str(e):
-                pytest.skip("no display")
-            raise
-        except Exception:
-            tkinter._default_root.destroy()  # a half-built window would break the next test too
-            raise
+        for attempt in range(5):
+            try:
+                app = gui.DupeFinderApp()
+                break
+            except tkinter.TclError as e:
+                if os.environ.get("CI") is None and "display" in str(e):
+                    pytest.skip("no display")
+                # Tk on Windows sporadically fails to read its own script files when many
+                # interpreters are created in one process; the program creates only one.
+                if "usable" not in str(e) or attempt == 4:
+                    raise
+                time.sleep(0.5)
+            except Exception:
+                tkinter._default_root.destroy()  # a half-built window would break the next test too
+                raise
         apps.append(app)
         app.update()
         return app
