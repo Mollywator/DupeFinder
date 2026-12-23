@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.5.0
+
+- **Fixed: the program crashed on every start after files had been moved** (1.4.0), which also
+  made undo unreachable. (#7)
+- **100 % is stricter.** Brighter, darker, recoloured or black-and-white versions of a photo passed
+  the pixel check before; now they are rejected. In copies of 1000 px and more, fainter strokes and
+  text changes are caught too. Animations and differing transparency never count as identical,
+  colour profiles are taken into account. Measured on 34 photos in 9 re-encoded or resized
+  variants each: no real copy that was found before is lost.
+- **Undo is safer.** With the output drive unplugged, undo used to close the run for good without
+  restoring anything; now it asks to connect the drive. The button is greyed out once the output
+  folder was deleted by hand. (#7)
+- **Switching folders keeps the hash cache.** Scanning a subfolder after its parent, or the other
+  way round, no longer hashes everything again. Deleted files are still forgotten. (#13)
+- **Large libraries group in seconds.** 100,000 images: 0.6 s instead of about 3 minutes at 100 %,
+  about 23 s at 80 %, with identical groups. (#9)
+- Report and review window no longer speak of "Beste Qualität". (#10)
+- The core works as a library: no global Pillow change, no GUI packages, `scan(persist=False)`. (#8)
+- GUI smoke tests; pinned versions for release builds (customtkinter 6 excluded until tested). (#12, #11)
+- Releases include a SHA-256 checksum. (#14)
+- `start.bat` installs its dependencies itself; `requirements.txt` and the project map are gone. (#15)
+
 ## 1.4.0
 
 - **Everything is reviewed before it moves.** Exact copies now open the same review window as

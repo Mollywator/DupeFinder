@@ -6,7 +6,6 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
-    "customtkinter>=5.2",
     "Pillow>=10.0",
     "imagehash>=4.3",
     "numpy>=1.24",
@@ -14,7 +13,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pyinstaller>=6.10"]
+# The desktop app. customtkinter 6 is excluded until the UI was tested with it.
+gui = ["customtkinter>=5.2,<6"]
+dev = ["dupefinder[gui]", "pytest>=8.2", "pyinstaller>=6.10"]
 
 [project.gui-scripts]
 dupefinder = "dupefinder.gui:main"

@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 APP_NAME = "DupeFinder"
@@ -59,6 +60,41 @@ def journal_dir():
     path = data_dir() / "journale"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def volume_reachable(path):
+    """False while the drive or network share of ``path`` is not connected."""
+    return os.path.exists(Path(path).anchor or ".")
+
+
+def missing_files(paths):
+    """
+    The subset of ``paths`` that certainly no longer exist.
+
+    Reads each folder once instead of asking per file (one network round trip
+    each on a NAS). Files on a drive that is not connected, or in a folder that
+    cannot be read, are unknown rather than gone and are not returned.
+    """
+    folders = defaultdict(list)
+    for path in paths:
+        folders[os.path.dirname(path)].append(path)
+    reachable = {}
+    missing = set()
+    for folder, files in folders.items():
+        anchor = Path(folder).anchor
+        if anchor not in reachable:
+            reachable[anchor] = volume_reachable(folder)
+        if not reachable[anchor]:
+            continue
+        try:
+            names = {os.path.normcase(name) for name in os.listdir(folder or ".")}
+        except (FileNotFoundError, NotADirectoryError):
+            missing.update(files)
+        except OSError:
+            continue
+        else:
+            missing.update(f for f in files if os.path.normcase(os.path.basename(f)) not in names)
+    return missing
 
 
 def read_json(path):

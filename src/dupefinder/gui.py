@@ -229,13 +229,13 @@ class DupeFinderApp(ctk.CTk):
                 self._log("Mit „Duplikate aussortieren“ weitermachen oder neu suchen.")
             elif data.get("file_hashes"):
                 self._log(f"Zwischenstand gefunden: {_dots(len(data['file_hashes']))} Dateien sind schon geprüft. "
-                          "Eine neue Suche im selben Ordner macht dort weiter.")
+                          "Eine neue Suche macht dort weiter.")
         journals = mover.open_journals()
         if journals:
             count = sum(len(mover.pending_files(j)) for j in journals)
             if count:
                 self._log(f"Im Aussortiert-Ordner liegen noch {_dots(count)} Dateien aus früheren Durchgängen – "
-                          "sie können gelöscht oder zurückgelegt werden.")
+                          "„Rückgängig“ legt sie zurück; zum Löschen den Ordner selbst löschen.")
         self._refresh_buttons()
 
     # ── Scan ─────────────────────────────────────────────────────────────
@@ -427,6 +427,7 @@ class DupeFinderApp(ctk.CTk):
 
 
 def main():
+    scanner.allow_large_images()  # panoramas and scans in the user's own library
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("blue")
 

@@ -9,7 +9,7 @@ from PIL import Image
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
-    """Keep progress files and journals out of the real %LOCALAPPDATA%."""
+    """Keep progress files and journals out of the real data folder."""
     home = tmp_path / "_appdata"
     monkeypatch.setenv("DUPEFINDER_HOME", str(home))
     return home

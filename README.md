@@ -1,5 +1,7 @@
 # DupeFinder
 
+**Version: 1.5.0**
+
 Finds duplicate photos and videos in a folder tree and moves them aside — fully
 offline, the program never deletes anything.
 
@@ -9,9 +11,10 @@ offline, the program never deletes anything.
 - **Safe by design:** the program never deletes. Duplicates are *moved* into a separate folder,
   mirroring the original structure; deleting means removing that folder by hand. Every move run
   is journaled and can be undone.
-- Scans can be cancelled and resumed; hashes are cached between runs.
-- At **100 %** every hit is additionally verified pixel by pixel, so a painted stroke or changed
-  text is not proposed; tiny and single-colour images are left out of the similarity scan.
+- Scans can be cancelled and resumed; hashes are cached between runs, also across folders.
+- At **100 %** every hit is additionally verified pixel by pixel, so a painted stroke, changed
+  text or different brightness and colours are not proposed; tiny and single-colour images are left
+  out of the similarity scan.
 - Similarity levels are calibrated on real photos: **100 %** finds the same photo in any size or
   quality; lower levels add edited copies and burst shots. The UI explains each level.
 - Links and junctions are never followed, so a file can never be reported as its own duplicate.
@@ -21,7 +24,9 @@ offline, the program never deletes anything.
 
 1. `DupeFinder.exe` aus dem neuesten [Release](../../releases/latest) herunterladen und starten.
    Beim ersten Start kann Windows SmartScreen warnen („Weitere Informationen“ → „Trotzdem ausführen“),
-   weil das Programm nicht signiert ist.
+   weil das Programm nicht signiert ist. Ob der Download echt ist, lässt sich vorher prüfen: In PowerShell
+   `Get-FileHash DupeFinder.exe` ausführen und das Ergebnis mit der Datei `DupeFinder.exe.sha256` im
+   Release vergleichen (Groß- und Kleinschreibung ist egal). Stimmt es nicht überein, nicht starten.
 2. **Hier suchen:** den Bilder-Ordner wählen. **Aussortieren nach:** einen Ordner für die Duplikate.
 3. **Suche starten.** Große Sammlungen dauern beim ersten Mal länger; Abbrechen ist jederzeit möglich,
    beim nächsten Start geht es dort weiter.
@@ -32,7 +37,7 @@ offline, the program never deletes anything.
 ## Development
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -c constraints-release.txt -e ".[dev]"
 python -m pytest -q
 ```
 
@@ -50,13 +55,15 @@ pwsh ./build.ps1
 
 | Path | Purpose |
 |---|---|
-| `src/dupefinder/scanner.py` | File collection, hashing phases, similarity clustering, report |
+| `src/dupefinder/scanner.py` | File collection, hashing phases, pixel verification, report |
+| `src/dupefinder/similarity.py` | Fast, exact grouping of perceptual hashes |
 | `src/dupefinder/mover.py` | Move with journal and undo (no delete by design) |
 | `src/dupefinder/review.py` | Thumbnail review window for every group |
 | `src/dupefinder/gui.py` | Main window (German UI) |
 | `src/dupefinder/storage.py` | State in `DupeFinder-Daten` next to the exe (atomic writes) |
 | `src/dupefinder/placement.py` | First start: moves the exe into its own subfolder if its folder holds other files |
-| `tests/` | pytest suite for scanner and mover |
+| `tests/` | pytest suite, including GUI smoke tests |
+| `constraints-release.txt` | Exact dependency versions of the release build |
 
 ### State on disk
 
@@ -67,10 +74,31 @@ into a `DupeFinder` subfolder if its folder contains other files. Contents:
 `progress.json` (hash cache + last results), `bericht.txt` (report), `settings.json`,
 `journale/*.jsonl` (one journal per move run).
 
+### Using DupeFinder as a library
+
+`pip install dupefinder` (from this repository) installs the core without the UI; `dupefinder[gui]` adds
+the app. Importing `scanner`, `similarity` or `mover` changes no global Pillow limit and imports no
+tkinter. (It does register the HEIC decoder with Pillow.) Stable entry points:
+
+| Function | Purpose |
+|---|---|
+| `scanner.scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None, *, persist=True)` | Full scan; results arrive as `("done", summary)`. `persist=False` writes nothing; pass `{"file_hashes": summary["file_hashes"]}` as `resume_data` next time |
+| `scanner.cluster_similar(hex_hashes, priority, max_distance)` | Star grouping of perceptual hashes |
+| `similarity.near_pairs(words, max_distance)` | All pairs within a Hamming distance, for any multiple of 64 bits |
+| `scanner.perceptual_info(path)`, `scanner.looks_identical(a, b)` | Hash of one image; pixel check of two |
+| `scanner.allow_large_images()` | Opt in to images beyond Pillow's decompression-bomb limit |
+| `mover.move_duplicates(...)`, `mover.open_journals()`, `mover.pending_files(journal)`, `mover.undo(journal, emit)` | Journaled move and undo |
+
+`mover` always writes its journal: set `DUPEFINDER_HOME` or call `storage.set_app_dir(path)` to choose where.
+
 ### Releasing
 
 Bump `__version__` in `src/dupefinder/__init__.py`, commit, then tag `vX.Y.Z` and push the tag.
-CI runs the tests, builds the exe and attaches it to a GitHub release.
+CI runs the tests, builds the exe with the versions pinned in `constraints-release.txt` and attaches it
+to a GitHub release together with its SHA-256 checksum.
+
+Decision on code signing: checksums only for now. A certificate costs money every year, requires an
+identity check, and a new one still triggers SmartScreen until it has built up reputation.
 
 ## License
 
