@@ -45,6 +45,9 @@ python -m pip install -c constraints-release.txt -e ".[dev]"
 python -m pytest -q
 ```
 
+The GUI tests keep their windows hidden and unable to take focus, so they can run while the PC is
+in use. Set `DUPEFINDER_SHOW_WINDOWS=1` to watch them.
+
 ```bash
 start.bat
 ```

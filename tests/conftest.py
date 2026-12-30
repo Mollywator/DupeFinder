@@ -57,3 +57,49 @@ def make_pair(root):
     shutil.copy(original, copy)
     os.utime(original, (1_000_000, 1_000_000))
     return original, copy
+
+
+@pytest.fixture(autouse=True)
+def hidden_windows(monkeypatch):
+    """
+    Keep every test window hidden and unable to take focus, so the suite can
+    run while someone uses the PC (a full-screen game loses focus to any new
+    window). Set DUPEFINDER_SHOW_WINDOWS=1 to watch the windows instead.
+    """
+    if os.environ.get("DUPEFINDER_SHOW_WINDOWS") == "1":
+        return
+    try:
+        import tkinter
+        from tkinter import commondialog
+    except ImportError:
+        return
+
+    def noop(*_args, **_kwargs):
+        return None
+
+    def hidden_init(original):
+        def init(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            tkinter.Wm.wm_withdraw(self)  # before Tk maps the window at the next idle
+        return init
+
+    original_state = tkinter.Wm.wm_state
+
+    def state(self, newstate=None):
+        if newstate in (None, "withdrawn", "iconic"):
+            return original_state(self, newstate)
+        return None
+
+    monkeypatch.setattr(tkinter.Tk, "__init__", hidden_init(tkinter.Tk.__init__))
+    monkeypatch.setattr(tkinter.Toplevel, "__init__", hidden_init(tkinter.Toplevel.__init__))
+    for name in ("wm_deiconify", "deiconify"):
+        monkeypatch.setattr(tkinter.Wm, name, noop)
+    for name in ("wm_state", "state"):
+        monkeypatch.setattr(tkinter.Wm, name, state)
+    for name in ("focus_force", "focus_set", "focus", "lift", "tkraise", "grab_set", "grab_set_global"):
+        monkeypatch.setattr(tkinter.Misc, name, noop)
+
+    def no_dialog(self, **_options):
+        raise AssertionError(f"a {type(self).__name__} dialog would open and take focus; patch it in the test")
+
+    monkeypatch.setattr(commondialog.Dialog, "show", no_dialog)

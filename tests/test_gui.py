@@ -83,6 +83,8 @@ def move_all(library, stop, events):
 
 def test_first_start(start):
     app = start()
+    if os.environ.get("DUPEFINDER_SHOW_WINDOWS") != "1":
+        assert not app.winfo_viewable()  # tests must never pull focus from the user's screen
     assert enabled(app.start_btn)
     assert not enabled(app.move_btn) and not enabled(app.undo_btn)
 
@@ -140,6 +142,8 @@ def test_review_window_shows_every_group(start, tmp_path):
     window = ReviewWindow(start(), groups, results.append)
     assert window.title() == "Duplikate prüfen"
     window.update()
+    if os.environ.get("DUPEFINDER_SHOW_WINDOWS") != "1":
+        assert not window.winfo_viewable()
     window._next()
     window._keep_all()
     window._finish()
