@@ -260,3 +260,17 @@ def test_the_program_contains_no_network_access():
     network = re.compile(r"^\s*(?:import|from)\s+(?:socket|ssl|http|urllib|requests|ftplib|smtplib|webbrowser)\b", re.M)
     for path in Path(mover.__file__).parent.glob("*.py"):
         assert not network.search(path.read_text(encoding="utf-8")), path.name
+
+
+def test_protected_file_never_moves_even_if_ticked(tmp_path, stop, events):
+    root, out = tmp_path / "Bilder", tmp_path / "out"
+    a = make_photo(root / "a.jpg", 1)
+    b = make_photo(root / "Archiv" / "b.jpg", 2)
+    c = make_photo(root / "c.jpg", 3)
+    group = {"type": "similar", "original": {"path": str(a)},
+             "also_keep": [{"path": str(b), "protected": True}], "duplicates": [{"path": str(c)}]}
+    approved = build_approved_groups([group], [{str(b), str(c)}])
+    assert [d["path"] for d in approved[0]["duplicates"]] == [str(c)]
+    assert [k["path"] for k in approved[0]["also_keep"]] == [str(b)]
+    move(root, out, approved, stop, events)
+    assert a.exists() and b.exists() and not c.exists()

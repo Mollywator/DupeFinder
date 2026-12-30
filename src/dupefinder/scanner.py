@@ -109,7 +109,7 @@ def is_within(path, root):
         return False
 
 
-def validate_paths(scan_path, output_path):
+def validate_paths(scan_path, output_path, protected_path=None):
     """Return a German error message, or None when the paths are usable."""
     if not scan_path or not Path(scan_path).is_dir():
         return "Der Such-Ordner existiert nicht."
@@ -119,7 +119,60 @@ def validate_paths(scan_path, output_path):
         return "Such-Ordner und Aussortiert-Ordner dürfen nicht derselbe Ordner sein."
     if is_within(scan_path, output_path):
         return "Der Such-Ordner darf nicht im Aussortiert-Ordner liegen."
+    if protected_path:
+        if not Path(protected_path).is_dir():
+            return "Der Ordner bei „Nie verschieben“ existiert nicht."
+        if norm(protected_path) == norm(scan_path):
+            return ("„Nie verschieben“ darf nicht der ganze Such-Ordner sein – dann gäbe es nichts "
+                    "auszusortieren. Wähle einen Unterordner, z. B. dein sortiertes Fotoarchiv.")
+        if not is_within(protected_path, scan_path):
+            return ("Der Ordner bei „Nie verschieben“ muss im Such-Ordner liegen, "
+                    "sonst wird er gar nicht durchsucht.")
+        if is_within(protected_path, output_path):
+            return "Der Ordner bei „Nie verschieben“ darf nicht im Aussortiert-Ordner liegen."
     return None
+
+
+def protect_groups(groups, protected_path):
+    """
+    Keep every file under ``protected_path`` where it is.
+
+    Protected files leave the move list of their group and are kept next to the
+    suggestion (``also_keep``, marked ``"protected": True``). In a group of exact
+    copies the oldest protected copy becomes the file to keep instead: every
+    copy is the same picture, so the copy in the user's sorted archive stays and
+    the stray one elsewhere moves. Similar groups keep their suggestion, so
+    protection only ever takes files off the move list there. Groups left with
+    nothing to move are dropped.
+    """
+    if not protected_path:
+        return groups
+
+    def guarded(record):
+        return is_within(record["path"], protected_path)
+
+    result = []
+    for group in groups:
+        group = normalize_group(dict(group))
+        original = group["original"]
+        files = [original] + group.get("also_keep", []) + group["duplicates"]
+        if not any(guarded(f) for f in files):
+            result.append(group)
+            continue
+        safe = [dict(f, protected=True) for f in files if guarded(f)]
+        rest = [f for f in files if not guarded(f)]
+        if group["type"] == "exact":
+            # Exact groups are ordered oldest first, so safe[0] is the oldest protected copy.
+            keep, also_keep, duplicates = safe[0], safe[1:], rest
+        else:
+            keep = dict(original, protected=True) if guarded(original) else original
+            also_keep = [f for f in safe if f["path"] != original["path"]]
+            duplicates = [f for f in rest if f["path"] != original["path"]]
+        if not duplicates:
+            continue
+        group.update(original=keep, also_keep=also_keep, duplicates=duplicates)
+        result.append(group)
+    return result
 
 
 # ─── Hashing ──────────────────────────────────────────────────────────────
@@ -461,9 +514,13 @@ def _file_record(path, stats, **extra):
     return record
 
 
-def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None, *, persist=True):
+def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None, *, persist=True,
+         protected_path=None):
     """
     Run a full scan. Emits ("done", summary) on success.
+
+    Files under ``protected_path`` are never proposed for moving (see
+    ``protect_groups``).
 
     With ``persist=False`` nothing is written to disk. To resume or speed up a
     later scan, pass ``{"file_hashes": summary["file_hashes"]}`` as ``resume_data``;
@@ -616,6 +673,14 @@ def scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_
         if rejected:
             emit(("log", f"{_dots(rejected)} Treffer verworfen: bei der Pixelprüfung doch nicht gleich."))
 
+    if protected_path:
+        exact_groups = protect_groups(exact_groups, protected_path)
+        similar_groups = protect_groups(similar_groups, protected_path)
+        total_dupes = sum(len(g["duplicates"]) for g in exact_groups)
+        total_similar = sum(len(g["duplicates"]) for g in similar_groups)
+        saved_bytes = sum(d["size"] for g in exact_groups + similar_groups for d in g["duplicates"])
+        emit(("log", f"Geschützter Ordner bleibt unangetastet: {protected_path}"))
+
     file_hashes = s.current_entries(stats)
     if persist:
         write_report(scan_path, output_path, exact_groups, similar_groups, total_dupes, total_similar, saved_bytes)
@@ -654,12 +719,14 @@ def write_report(scan_path, output_path, exact_groups, similar_groups, total_dup
     ]
     for g in exact_groups:
         lines.append(f"  Behalten:    {g['original']['path']}")
+        lines.extend(f"  Geschützt:   {k['path']}" for k in g.get("also_keep", []))
         lines.extend(f"  Duplikat:    {d['path']}" for d in g["duplicates"])
         lines.append("")
     if similar_groups:
         lines += ["", "ÄHNLICHE BILDER", "-" * 40, ""]
         for g in similar_groups:
             lines.append(f"  Vorschlag:   {g['original']['path']}")
+            lines.extend(f"  Geschützt:   {k['path']}" for k in g.get("also_keep", []))
             lines.extend(f"  Ähnlich:     {d['path']}" for d in g["duplicates"])
             lines.append("")
     lines += [

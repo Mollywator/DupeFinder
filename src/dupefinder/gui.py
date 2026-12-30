@@ -2,6 +2,7 @@
 
 import os
 import threading
+from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
 from tkinter import filedialog, messagebox
@@ -22,7 +23,7 @@ class DupeFinderApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(f"DupeFinder {__version__} – Doppelte Bilder finden")
-        self.geometry("900x800")
+        self.geometry("900x850")
         self.minsize(760, 640)
         if ICON.exists():
             try:
@@ -64,8 +65,16 @@ class DupeFinderApp(ctk.CTk):
         paths = self._section("1. Ordner")
         self.scan_var = ctk.StringVar(value=self.settings.get("scan_path", str(pictures)))
         self.output_var = ctk.StringVar(value=self.settings.get("output_path", str(pictures / "Aussortiert")))
+        self.protected_var = ctk.StringVar(value=self.settings.get("protected_path", ""))
         self._path_row(paths, "Hier suchen:", self.scan_var, 2)
-        self._path_row(paths, "Aussortieren nach:", self.output_var, (2, 10))
+        self._path_row(paths, "Aussortieren nach:", self.output_var, 2)
+        self._path_row(paths, "Nie verschieben:", self.protected_var, 2)
+        ctk.CTkLabel(
+            paths, anchor="w", justify="left", text_color="gray", font=ctk.CTkFont(size=11), wraplength=820,
+            text="Freiwillig: ein Unterordner, aus dem nie etwas verschoben wird, z. B. dein sortiertes "
+                 "Fotoarchiv. Liegt eine exakte Kopie dort, bleibt diese und die andere wird aussortiert. "
+                 "Leer lassen, wenn du das nicht brauchst.",
+        ).pack(fill="x", padx=10, pady=(0, 10))
 
         options = self._section("2. Suchart")
         row = ctk.CTkFrame(options, fg_color="transparent")
@@ -182,6 +191,7 @@ class DupeFinderApp(ctk.CTk):
         self.settings.update({
             "scan_path": self.scan_var.get().strip(),
             "output_path": self.output_var.get().strip(),
+            "protected_path": self.protected_var.get().strip(),
             "mode": self.mode_var.get(),
             "threshold": int(self.threshold_var.get()),
         })
@@ -242,12 +252,14 @@ class DupeFinderApp(ctk.CTk):
     def _start_scan(self):
         scan_path = os.path.normpath(self.scan_var.get().strip()) if self.scan_var.get().strip() else ""
         output_path = os.path.normpath(self.output_var.get().strip()) if self.output_var.get().strip() else ""
-        error = scanner.validate_paths(scan_path, output_path)
+        protected = os.path.normpath(self.protected_var.get().strip()) if self.protected_var.get().strip() else ""
+        error = scanner.validate_paths(scan_path, output_path, protected)
         if error:
             messagebox.showerror("Ordner prüfen", error, parent=self)
             return
         self.scan_var.set(scan_path)
         self.output_var.set(output_path)
+        self.protected_var.set(protected)
         self._save_settings()
 
         threshold = int(self.threshold_var.get()) if self.mode_var.get() == "Exakt + Ähnlich" else None
@@ -258,7 +270,10 @@ class DupeFinderApp(ctk.CTk):
         self.result_label.configure(text="")
         self._log(f"Suche in: {scan_path}")
         self._log(f"Suchart: {'Exakt + Ähnlich (' + str(threshold) + ' %)' if threshold else 'Nur exakt'}")
-        self._run(scanner.scan, scan_path, output_path, self.stop_event, self.queue.put, self.resume_data, threshold)
+        if protected:
+            self._log(f"Nie verschieben: {protected}")
+        self._run(partial(scanner.scan, protected_path=protected or None), scan_path, output_path,
+                  self.stop_event, self.queue.put, self.resume_data, threshold)
 
     # ── Move ─────────────────────────────────────────────────────────────
     def _start_move(self):

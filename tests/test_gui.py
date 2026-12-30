@@ -83,6 +83,8 @@ def move_all(library, stop, events):
 
 def test_first_start(start):
     app = start()
+    if os.environ.get("DUPEFINDER_SHOW_WINDOWS") != "1":
+        assert not app.winfo_viewable()  # tests must never pull focus from the user's screen
     assert enabled(app.start_btn)
     assert not enabled(app.move_btn) and not enabled(app.undo_btn)
 
@@ -140,6 +142,8 @@ def test_review_window_shows_every_group(start, tmp_path):
     window = ReviewWindow(start(), groups, results.append)
     assert window.title() == "Duplikate prüfen"
     window.update()
+    if os.environ.get("DUPEFINDER_SHOW_WINDOWS") != "1":
+        assert not window.winfo_viewable()
     window._next()
     window._keep_all()
     window._finish()
@@ -152,3 +156,28 @@ def test_review_never_gives_up_the_last_file(start, tmp_path):
     window.vars[str(a)].set(True)
     window._toggle(str(a))
     assert window.decisions == [{str(b)}]
+
+
+def test_review_locks_protected_files(start, tmp_path):
+    a, b, c = (make_photo(tmp_path / f"{n}.jpg", i) for i, n in enumerate("abc", 1))
+    group = {"type": "exact", "original": {"path": str(a), "protected": True},
+             "also_keep": [{"path": str(b), "protected": True}], "duplicates": [{"path": str(c)}]}
+    results = []
+    window = ReviewWindow(start(), [group], results.append)
+    window.vars[str(b)].set(True)
+    window._toggle(str(b))
+    assert window.decisions == [{str(c)}]
+    window._finish()
+    assert [d["path"] for d in results[0][0]["duplicates"]] == [str(c)]
+
+
+def test_search_with_protected_folder(start, library):
+    root, out, original, copy = library
+    app = start()
+    app.scan_var.set(str(root))
+    app.output_var.set(str(out))
+    app.protected_var.set(str(copy.parent))
+    app._start_scan()
+    finish(app)
+    assert app.exact_groups[0]["original"]["path"] == str(copy)
+    assert storage.load_settings()["protected_path"] == str(copy.parent)

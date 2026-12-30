@@ -113,13 +113,14 @@ def build_approved_groups(groups, decisions):
     """
     Turn review decisions into move groups. Whatever is not ticked is kept; the
     first kept file becomes the group's original, which the mover checks still
-    exists before it moves anything.
+    exists before it moves anything. A protected file is always kept, even if
+    it somehow ended up ticked.
     """
     approved = []
     for group, chosen in zip(groups, decisions):
-        files = [group["original"]] + group["duplicates"]
-        keep = [f for f in files if f["path"] not in chosen]
-        move = [f for f in files if f["path"] in chosen]
+        files = [group["original"]] + group.get("also_keep", []) + group["duplicates"]
+        move = [f for f in files if f["path"] in chosen and not f.get("protected")]
+        keep = [f for f in files if f not in move]
         if not move or not keep:
             continue
         approved.append({"type": group.get("type", "similar"), "hash": group.get("hash"),
