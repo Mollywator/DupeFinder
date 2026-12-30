@@ -11,6 +11,8 @@ offline, the program never deletes anything.
 - **Safe by design:** the program never deletes. Duplicates are *moved* into a separate folder,
   mirroring the original structure; deleting means removing that folder by hand. Every move run
   is journaled and can be undone.
+- **Protected folder:** files in one chosen subfolder (your sorted archive) are never moved. Of exact
+  copies, the one in that folder is kept and the stray copy elsewhere is moved instead.
 - Scans can be cancelled and resumed; hashes are cached between runs, also across folders.
 - At **100 %** every hit is additionally verified pixel by pixel, so a painted stroke, changed
   text or different brightness and colours are not proposed; tiny and single-colour images are left
@@ -28,6 +30,8 @@ offline, the program never deletes anything.
    `Get-FileHash DupeFinder.exe` ausführen und das Ergebnis mit der Datei `DupeFinder.exe.sha256` im
    Release vergleichen (Groß- und Kleinschreibung ist egal). Stimmt es nicht überein, nicht starten.
 2. **Hier suchen:** den Bilder-Ordner wählen. **Aussortieren nach:** einen Ordner für die Duplikate.
+   **Nie verschieben** (freiwillig): einen Unterordner wie das sortierte Fotoarchiv, aus dem nie etwas
+   verschoben wird. Liegt eine exakte Kopie dort, bleibt sie, und die andere Kopie wird aussortiert.
 3. **Suche starten.** Große Sammlungen dauern beim ersten Mal länger; Abbrechen ist jederzeit möglich,
    beim nächsten Start geht es dort weiter.
 4. **Duplikate aussortieren.** Jede Gruppe wird vorher mit Vorschau angezeigt — auch identische Kopien. Nur Angehaktes wird verschoben; „Einfach alle nehmen“ übernimmt alle Vorschläge auf einmal.
@@ -83,6 +87,7 @@ tkinter. (It does register the HEIC decoder with Pillow.) Stable entry points:
 | Function | Purpose |
 |---|---|
 | `scanner.scan(scan_path, output_path, stop_event, emit, resume_data=None, similarity_threshold=None, *, persist=True)` | Full scan; results arrive as `("done", summary)`. `persist=False` writes nothing; pass `{"file_hashes": summary["file_hashes"]}` as `resume_data` next time |
+| `scanner.protect_groups(groups, protected_path)` | Keep files under one folder out of the move lists (also `scan(..., protected_path=...)`) |
 | `scanner.cluster_similar(hex_hashes, priority, max_distance)` | Star grouping of perceptual hashes |
 | `similarity.near_pairs(words, max_distance)` | All pairs within a Hamming distance, for any multiple of 64 bits |
 | `scanner.perceptual_info(path)`, `scanner.looks_identical(a, b)` | Hash of one image; pixel check of two |

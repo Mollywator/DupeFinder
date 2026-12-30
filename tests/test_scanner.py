@@ -336,3 +336,60 @@ def test_report_never_claims_quality(tmp_path, stop, events):
     report = storage.report_file().read_text(encoding="utf-8")
     assert f"Vorschlag:   {big}" in report
     assert "Qualität" not in report
+
+
+# ─── Protected folder ("Nie verschieben") ─────────────────────────────────
+
+def test_protected_copy_is_kept_and_the_other_moves(tmp_path, stop, events):
+    root = tmp_path / "Bilder"
+    original, copy = make_pair(root)  # the older file is outside the protected folder
+    scanner.scan(str(root), str(tmp_path / "out"), stop, events, protected_path=str(root / "Kopien"))
+    done = events.last("done")
+
+    group = done["groups"][0]
+    assert group["original"]["path"] == str(copy) and group["original"]["protected"]
+    assert [d["path"] for d in group["duplicates"]] == [str(original)]
+    assert done["duplicates"] == 1
+    assert done["saved_bytes"] == original.stat().st_size
+    assert f"Behalten:    {copy}" in storage.report_file().read_text(encoding="utf-8")
+
+
+def test_group_entirely_protected_is_dropped(tmp_path, stop, events):
+    root = tmp_path / "Bilder"
+    make_pair(root)
+    scanner.scan(str(root), str(tmp_path / "out"), stop, events, protected_path=str(root))
+    done = events.last("done")
+    assert done["groups"] == [] and done["duplicates"] == 0
+
+
+def test_protected_similar_image_is_kept_beside_the_suggestion():
+    group = {"type": "similar", "original": {"path": r"C:\B\gross.jpg"},
+             "duplicates": [{"path": r"C:\B\Archiv\klein.jpg"}, {"path": r"C:\B\wa.jpg"}]}
+    [result] = scanner.protect_groups([group], r"C:\B\Archiv")
+    assert result["original"] == {"path": r"C:\B\gross.jpg"}
+    assert result["also_keep"] == [{"path": r"C:\B\Archiv\klein.jpg", "protected": True}]
+    assert result["duplicates"] == [{"path": r"C:\B\wa.jpg"}]
+    assert group["duplicates"][0] == {"path": r"C:\B\Archiv\klein.jpg"}  # input left untouched
+
+
+def test_protected_suggestion_with_nothing_else_to_move_is_dropped():
+    group = {"type": "similar", "original": {"path": r"C:\B\Archiv\a.jpg"},
+             "duplicates": [{"path": r"C:\B\Archiv\b.jpg"}]}
+    assert scanner.protect_groups([group], r"C:\B\Archiv") == []
+
+
+def test_protect_groups_without_folder_changes_nothing():
+    groups = [{"type": "exact", "original": {"path": "a"}, "duplicates": [{"path": "b"}]}]
+    assert scanner.protect_groups(groups, None) is groups
+
+
+def test_protected_folder_is_validated(tmp_path):
+    root, out = tmp_path / "Bilder", tmp_path / "out"
+    (root / "Archiv").mkdir(parents=True)
+    (tmp_path / "woanders").mkdir()
+    check = lambda p: scanner.validate_paths(str(root), str(out), p)  # noqa: E731
+    assert check(None) is None and check("") is None
+    assert check(str(root / "Archiv")) is None
+    assert "existiert nicht" in check(str(root / "fehlt"))
+    assert "ganze Such-Ordner" in check(str(root))
+    assert "im Such-Ordner liegen" in check(str(tmp_path / "woanders"))

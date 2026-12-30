@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **"Nie verschieben": a protected folder.** Choose a subfolder, such as the sorted photo archive,
+  and nothing in it is ever proposed for moving. Of exact copies, the copy in that folder is kept
+  and the stray copy elsewhere moves instead (before, the oldest file was always kept, which was
+  often the copy in a download or WhatsApp folder). In similar groups protected images stay next to
+  the suggestion. The review window shows them locked ("Geschützt – bleibt"), and the mover refuses
+  to move them even if they were ticked.
+
 ## 1.5.0
 
 - **Fixed: the program crashed on every start after files had been moved** (1.4.0), which also

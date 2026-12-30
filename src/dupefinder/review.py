@@ -109,7 +109,7 @@ class ReviewWindow(ctk.CTkToplevel):
 
         self.seen.add(self.index)
         group = self.groups[self.index]
-        files = [group["original"]] + group["duplicates"]
+        files = _files(group)
         chosen = self.decisions[self.index]
         kind = "identische Kopien" if group.get("type") == "exact" else "ähnliche Bilder"
         self.title_label.configure(text=f"Gruppe {self.index + 1} von {len(self.groups)} · {kind}")
@@ -145,25 +145,29 @@ class ReviewWindow(ctk.CTkToplevel):
 
             var = ctk.BooleanVar(value=path in chosen)
             self.vars[path] = var
-            ctk.CTkCheckBox(cell, text="Aussortieren", variable=var,
-                            command=lambda p=path: self._toggle(p)).pack(pady=(4, 8))
+            if record.get("protected"):
+                ctk.CTkCheckBox(cell, text="Geschützt – bleibt", variable=var,
+                                state="disabled").pack(pady=(4, 8))
+            else:
+                ctk.CTkCheckBox(cell, text="Aussortieren", variable=var,
+                                command=lambda p=path: self._toggle(p)).pack(pady=(4, 8))
 
     # ── Actions ──────────────────────────────────────────────────────────
     def _toggle(self, path):
         chosen = self.decisions[self.index]
+        files = _files(self.groups[self.index])
         if self.vars[path].get():
-            group = self.groups[self.index]
-            total = 1 + len(group["duplicates"])
-            if len(chosen) + 1 >= total:
+            if any(f["path"] == path and f.get("protected") for f in files):
+                self.vars[path].set(False)
+                return
+            if len(chosen) + 1 >= len(files):
                 self.vars[path].set(False)
                 self.count_label.configure(text="Mindestens ein Bild muss in der Gruppe bleiben.")
                 return
             chosen.add(path)
         else:
             chosen.discard(path)
-        group = self.groups[self.index]
-        self.count_label.configure(
-            text=f"{1 + len(group['duplicates'])} Bilder · {len(chosen)} zum Aussortieren angehakt")
+        self.count_label.configure(text=f"{len(files)} Bilder · {len(chosen)} zum Aussortieren angehakt")
 
     def _keep_all(self):
         self.decisions[self.index] = set()
@@ -238,12 +242,19 @@ def _keep_reason(keeper, others):
     Say why this file is the suggestion — never "best quality", which the
     program cannot judge: a painted-over copy can be the larger file.
     """
+    if keeper.get("protected"):
+        return "Bleibt: geschützter Ordner"
     pixels = keeper.get("pixels")
     if pixels and any(o.get("pixels") and o["pixels"] < pixels for o in others):
         return "Vorschlag: höchste Auflösung"
     if keeper.get("mtime") and all(o.get("mtime", 0) >= keeper["mtime"] for o in others):
         return "Vorschlag: ältestes Bild"
     return "Vorschlag zum Behalten"
+
+
+def _files(group):
+    """Every file of a group, the suggestion first."""
+    return [group["original"]] + group.get("also_keep", []) + group["duplicates"]
 
 
 def _short(text, limit):
